@@ -4,6 +4,7 @@ node_modules/
 # Build outputs
 /build/
 /dist/
+/native/target/
 *.tsbuildinfo
 
 # Environment variables

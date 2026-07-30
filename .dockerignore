@@ -93,7 +93,6 @@ Makefile
 .travis.yml
 .circleci/
 
-# Package locks (can be regenerated)
+# Package locks not used by this repository
 package-lock.json
 yarn.lock
-pnpm-lock.yaml

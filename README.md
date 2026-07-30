@@ -4,15 +4,54 @@
 
 Dokploy MCP Server exposes **all Dokploy API endpoints** as tools consumable via the Model Context Protocol (MCP). It allows MCP-compatible clients (e.g., AI models, other applications) to interact with your Dokploy server programmatically.
 
-With **508 tools** across **49 categories**, this server provides complete coverage of the Dokploy API — from project and application management to databases, notifications, SSO, Docker, backups, and more.
+With **524 tools** across **49 categories**, this server provides complete coverage of the Dokploy API — from project and application management to databases, notifications, SSO, Docker, backups, and more.
 
 ## Getting Started
 
 ### Requirements
 
-- Node.js >= v18.0.0 (or Docker)
+- Node.js >= v18.0.0 for installation and HTTP/SSE mode (or Docker)
 - Cursor, VS Code, Claude Desktop, or another MCP Client
 - A running Dokploy server instance
+
+### Low-Memory Installation (Recommended)
+
+Install the package once, then configure MCP clients to run the native command for their platform:
+
+```bash
+npm install --global @dokploy/mcp
+```
+
+```json
+{
+  "mcpServers": {
+    "dokploy-mcp": {
+      "command": "dokploy-mcp-linux-x64",
+      "env": {
+        "DOKPLOY_URL": "https://your-dokploy-server.com",
+        "DOKPLOY_API_KEY": "your-dokploy-api-token"
+      }
+    }
+  }
+}
+```
+
+The package includes direct commands for every supported target:
+`dokploy-mcp-linux-x64`, `dokploy-mcp-linux-arm64`, `dokploy-mcp-darwin-x64`,
+`dokploy-mcp-darwin-arm64`, `dokploy-mcp-win32-x64`, and `dokploy-mcp-win32-arm64`.
+Published Linux binaries are statically linked with musl so they work on both glibc and musl
+distributions. The generic `dokploy-mcp` command also replaces its launcher with the native process
+on POSIX systems with Node 22.15 or newer, and otherwise falls back to the SDK server.
+The platform-specific commands are stdio-only; use generic `dokploy-mcp --http` for HTTP/SSE mode.
+The published static Linux process measured a five-run median of approximately
+**2.5 MiB RSS / 2.5 MiB PSS** after `initialize` and the complete 524-tool `tools/list`,
+and **2.6 MiB / 2.6 MiB** after 100 successful API calls. The SDK-backed Node process
+measured approximately **139 MiB RSS / 88 MiB PSS** under the same discovery workload.
+A real HTTPS request left the native process below 2.8 MiB RSS.
+
+Avoid a long-lived `npx -y @dokploy/mcp` command when memory is the priority. `npx` keeps its
+own Node/npm parent alive while the MCP server runs; a one-time global or project-local install
+lets the MCP client launch one of the native commands directly.
 
 ### Install in Cursor
 
@@ -122,7 +161,7 @@ Add this to your VS Code MCP config file. See [VS Code MCP docs](https://code.vi
 Add the MCP server to Claude Code using the CLI:
 
 ```bash
-claude mcp add dokploy-mcp -- npx -y @dokploy/mcp
+claude mcp add dokploy-mcp -- dokploy-mcp
 ```
 
 Then set the environment variables in your `.claude/settings.json` or pass them inline:
@@ -264,14 +303,13 @@ The Docker container supports both **stdio** and **HTTP** transport modes, makin
 
 ### Install in Windows
 
-The configuration on Windows is slightly different compared to Linux or macOS. Use `cmd` as the command wrapper:
+After the one-time global install, Windows can launch the selected native executable directly:
 
 ```json
 {
   "mcpServers": {
     "dokploy-mcp": {
-      "command": "cmd",
-      "args": ["/c", "npx", "-y", "@dokploy/mcp"],
+      "command": "dokploy-mcp-win32-x64",
       "env": {
         "DOKPLOY_URL": "https://your-dokploy-server.com",
         "DOKPLOY_API_KEY": "your-dokploy-api-token"
@@ -289,6 +327,7 @@ The configuration on Windows is slightly different compared to Linux or macOS. U
 | `DOKPLOY_API_KEY` | Yes | Your Dokploy API authentication token |
 | `DOKPLOY_CUSTOM_HEADERS` | No | JSON object of additional upstream request headers. Header names and values must be strings. Reserved headers cannot be set here: `x-api-key`, `content-type`, `accept`. |
 | `DOKPLOY_ENABLED_TAGS` | No | Comma-separated list of tags to filter which tools are loaded (e.g., `project,application,postgres`) |
+| `DOKPLOY_STDIO_MODE` | No | Set to `sdk` to use the legacy Node/SDK stdio server as a compatibility fallback |
 | `DOKPLOY_TIMEOUT` | No | Request timeout in milliseconds (default: `30000`) |
 | `DOKPLOY_RETRY_ATTEMPTS` | No | Number of retry attempts (default: `3`) |
 | `DOKPLOY_RETRY_DELAY` | No | Delay between retries in milliseconds (default: `1000`) |
@@ -311,7 +350,7 @@ The default mode uses stdio for direct process communication, ideal for desktop 
 
 ```bash
 # Run with stdio (default)
-npx -y @dokploy/mcp
+dokploy-mcp
 ```
 
 ### HTTP Mode (Streamable HTTP + Legacy SSE)
@@ -323,9 +362,9 @@ Modern HTTP mode exposes the server via HTTP/HTTPS supporting **both modern and 
 
 ```bash
 # Run with HTTP mode
-npx -y @dokploy/mcp --http
+dokploy-mcp --http
 # or via environment variable
-MCP_TRANSPORT=http npx -y @dokploy/mcp
+MCP_TRANSPORT=http dokploy-mcp
 ```
 
 **Modern Streamable HTTP Endpoints:**
@@ -344,9 +383,9 @@ MCP_TRANSPORT=http npx -y @dokploy/mcp
 | `/sse` | GET | SSE stream initialization |
 | `/messages` | POST | Client message posting |
 
-## Available Tools (508)
+## Available Tools (524)
 
-This MCP server provides **508 tools** covering the entire Dokploy API, organized into **49 categories**:
+This MCP server provides **524 tools** covering the entire Dokploy API, organized into **49 categories**:
 
 ### Core Resources
 
@@ -434,15 +473,24 @@ All tools include semantic annotations (`readOnlyHint`, `destructiveHint`, `idem
 
 ## Architecture
 
-Built with **@modelcontextprotocol/sdk**, **TypeScript**, and **Zod** for type-safe schema validation:
+The default stdio transport is a small native Rust process. Tool definitions are converted through
+the existing Zod-to-JSON-Schema path at build time and embedded as raw JSON fragments, so each MCP
+process does not load Node, the MCP SDK, Zod, Axios, or 524 live schema objects. HTTP and legacy SSE
+remain on the TypeScript SDK implementation.
 
-- **508 Tools** covering the entire Dokploy API
-- **Multiple Transports**: Stdio (default) and HTTP (Streamable HTTP + legacy SSE)
+- **524 Tools** covering the entire Dokploy API
+- **Low-memory stdio**: Native Rust JSON-RPC, schema validation, and HTTPS client
+- **Exact catalog parity**: Automated comparison of all native and SDK `tools/list` definitions
+- **Multiple Transports**: Native stdio plus SDK-backed Streamable HTTP and legacy SSE
 - **Auto-generated Tools**: Tools are generated from the Dokploy OpenAPI spec via `pnpm generate:all`
 - **Tool Filtering**: Load only the categories you need via `DOKPLOY_ENABLED_TAGS`
-- **Robust Error Handling**: Centralized API client with interceptors and retry logic
-- **Type Safety**: Full TypeScript with Zod schema validation
+- **Compatibility fallback**: Set `DOKPLOY_STDIO_MODE=sdk` to restore the previous Node stdio path
 - **Tool Annotations**: Semantic hints for MCP client behavior understanding
+
+Memory is measured from `/proc/<pid>/smaps_rollup` only after the client has fully read the complete
+tool list. Large API response bodies can temporarily require additional memory proportional to the
+response size. Native stdio bounds each newline-delimited JSON-RPC request at 10 MiB and discards an
+oversized line without retaining its allocation.
 
 ## Development
 
@@ -460,10 +508,20 @@ Build:
 pnpm build
 ```
 
+Building from source requires a current Rust toolchain in addition to Node and pnpm.
+
 Regenerate tools from the Dokploy OpenAPI spec:
 
 ```bash
 pnpm generate:all
+```
+
+Verify native protocol/catalog/API parity:
+
+```bash
+pnpm test:native
+pnpm verify:native
+pnpm bench:memory
 ```
 
 ### Local Configuration Example
@@ -472,8 +530,7 @@ pnpm generate:all
 {
   "mcpServers": {
     "dokploy-mcp": {
-      "command": "npx",
-      "args": ["tsx", "/path/to/mcp/src/index.ts"],
+      "command": "/path/to/mcp/build/native/dokploy-mcp-linux-x64",
       "env": {
         "DOKPLOY_URL": "https://your-dokploy-server.com",
         "DOKPLOY_API_KEY": "your-dokploy-api-token"
@@ -486,7 +543,7 @@ pnpm generate:all
 ### Testing with MCP Inspector
 
 ```bash
-npx -y @modelcontextprotocol/inspector npx @dokploy/mcp
+npx -y @modelcontextprotocol/inspector dokploy-mcp
 ```
 
 ## Troubleshooting
@@ -495,7 +552,7 @@ npx -y @modelcontextprotocol/inspector npx @dokploy/mcp
 
 1. Try adding `@latest` to the package name.
 
-2. Make sure you are using Node v18 or higher to have native fetch support with `npx`.
+2. Make sure Node v18 or higher is available for installation and HTTP/SSE compatibility mode.
 
 3. Verify your `DOKPLOY_URL` and `DOKPLOY_API_KEY` environment variables are correctly set.
 

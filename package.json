@@ -4,13 +4,21 @@
   "description": "MCP Server for Dokploy API",
   "main": "build/index.js",
   "bin": {
-    "dokploy-mcp": "build/index.js"
+    "dokploy-mcp": "build/index.js",
+    "dokploy-mcp-linux-x64": "build/native/dokploy-mcp-linux-x64",
+    "dokploy-mcp-linux-arm64": "build/native/dokploy-mcp-linux-arm64",
+    "dokploy-mcp-darwin-x64": "build/native/dokploy-mcp-darwin-x64",
+    "dokploy-mcp-darwin-arm64": "build/native/dokploy-mcp-darwin-arm64",
+    "dokploy-mcp-win32-x64": "build/native/dokploy-mcp-win32-x64.exe",
+    "dokploy-mcp-win32-arm64": "build/native/dokploy-mcp-win32-arm64.exe"
   },
   "files": [
     "build"
   ],
   "scripts": {
-    "build": "pnpm run clean && tsc && chmod 755 build/index.js",
+    "build": "pnpm run build:node && pnpm run build:native",
+    "build:node": "pnpm run clean && tsc && chmod 755 build/index.js",
+    "build:native": "tsx scripts/build-native.ts",
     "dev": "tsc --watch",
     "start:stdio": "node --env-file=.env build/index.js",
     "start:http": "node --env-file=.env build/index.js --http",
@@ -27,7 +35,10 @@
     "type-check": "tsc --noEmit",
     "clean": "rm -rf build",
     "precommit": "biome check && pnpm run type-check",
-    "test": "vitest run"
+    "bench:memory": "tsx scripts/benchmark-memory.ts",
+    "test": "vitest run",
+    "test:native": "cargo test --locked --manifest-path native/Cargo.toml",
+    "verify:native": "tsx scripts/verify-native.ts"
   },
   "repository": {
     "type": "git",

@@ -5,6 +5,7 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 import { generatedTools } from "./generated/tools.js";
 import { createHandler } from "./handler.js";
 import { createLogger } from "./utils/logger.js";
+import { PACKAGE_VERSION } from "./version.js";
 
 const logger = createLogger("MCP-Server");
 
@@ -70,7 +71,7 @@ function toDraft2020_12JsonSchema(schema: ZodObject<ZodRawShape>): Record<string
 export function createServer() {
   const server = new McpServer({
     name: "dokploy",
-    version: "2.0.0",
+    version: PACKAGE_VERSION,
   });
 
   const tools = getEnabledTools();

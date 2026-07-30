@@ -1,6 +1,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { type JsonSchema, jsonSchemaToZod } from "json-schema-to-zod";
+import { zodToJsonSchema } from "zod-to-json-schema";
 
 interface OpenAPISpec {
   paths: Record<string, Record<string, OperationObject>>;
@@ -31,7 +33,9 @@ interface ParameterObject {
 
 const SPEC_PATH = resolve(import.meta.dirname, "../src/generated/openapi.json");
 const OUTPUT_PATH = resolve(import.meta.dirname, "../src/generated/tools.ts");
+const NATIVE_OUTPUT_PATH = resolve(import.meta.dirname, "../native/generated/tools.rs");
 const TOOLS_MD_PATH = resolve(import.meta.dirname, "../TOOLS.md");
+const JSON_SCHEMA_2020_12 = "https://json-schema.org/draft/2020-12/schema";
 
 function deriveAnnotations(method: string, operationId: string): string {
   const id = operationId.toLowerCase();
@@ -94,6 +98,39 @@ function getZodSchema(op: OperationObject, method: string): string {
   return "z.object({})";
 }
 
+function getJsonSchema(op: OperationObject, method: string): JsonSchema {
+  if (method === "post" && op.requestBody?.content?.["application/json"]?.schema) {
+    return op.requestBody.content["application/json"].schema;
+  }
+
+  const properties: Record<string, unknown> = {};
+  const required: string[] = [];
+
+  for (const param of op.parameters ?? []) {
+    properties[param.name] = {
+      ...(typeof param.schema === "object" && param.schema !== null ? param.schema : {}),
+      ...(param.description ? { description: param.description } : {}),
+    };
+    if (param.required) {
+      required.push(param.name);
+    }
+  }
+
+  return {
+    type: "object",
+    properties,
+    ...(required.length > 0 ? { required } : {}),
+  };
+}
+
+function rustRawString(value: string): string {
+  let hashes = "#";
+  while (value.includes(`"${hashes}`)) {
+    hashes += "#";
+  }
+  return `r${hashes}"${value}"${hashes}`;
+}
+
 interface JsonSchemaObject {
   type?: string;
   properties?: Record<string, JsonSchemaObject>;
@@ -109,6 +146,37 @@ interface ToolMdEntry {
   tag: string;
   description: string;
   params: { name: string; type: string; required: boolean }[];
+}
+
+interface NativeToolSource {
+  name: string;
+  tag: string;
+  method: string;
+  path: string;
+  inputSchema: JsonSchema;
+}
+
+interface GeneratedToolRuntime {
+  name: string;
+  description: string;
+  schema: Parameters<typeof zodToJsonSchema>[0];
+  annotations?: Record<string, unknown>;
+}
+
+function stripNestedSchemaKeys(value: unknown): void {
+  if (value === null || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (const item of value) stripNestedSchemaKeys(item);
+    return;
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key === "$schema") {
+      delete record[key];
+    } else {
+      stripNestedSchemaKeys(record[key]);
+    }
+  }
 }
 
 function schemaTypeToString(schema: JsonSchemaObject): string {
@@ -229,13 +297,14 @@ function generateToolsMd(entries: ToolMdEntry[]): string {
   return lines.join("\n");
 }
 
-function main() {
+async function main() {
   console.log("Reading OpenAPI spec...");
   const spec: OpenAPISpec = JSON.parse(readFileSync(SPEC_PATH, "utf-8"));
   const paths = Object.entries(spec.paths);
   console.log(`Processing ${paths.length} paths...`);
 
   const tools: string[] = [];
+  const nativeToolSources: NativeToolSource[] = [];
   const mdEntries: ToolMdEntry[] = [];
   let errorCount = 0;
 
@@ -249,6 +318,7 @@ function main() {
 
       try {
         const zodSchema = getZodSchema(op, method);
+        const jsonSchema = getJsonSchema(op, method);
         const description = (op.summary || op.description || `${method.toUpperCase()} ${path}`)
           .replace(/`/g, "'")
           .replace(/\\/g, "\\\\");
@@ -268,6 +338,14 @@ function main() {
       ...${annotations},
     },
   }`);
+
+        nativeToolSources.push({
+          name: operationId,
+          tag,
+          method,
+          path,
+          inputSchema: jsonSchema,
+        });
 
         mdEntries.push({
           operationId,
@@ -299,10 +377,61 @@ ${tools.join(",\n")},
   writeFileSync(OUTPUT_PATH, output);
   console.log(`Generated ${tools.length} tools (${errorCount} errors) -> ${OUTPUT_PATH}`);
 
+  // Import the generated Zod catalog once at build time so the native server
+  // advertises byte-for-byte equivalent schemas without paying Zod's cost in
+  // every MCP process.
+  const generatedModule = (await import(
+    `${pathToFileURL(OUTPUT_PATH).href}?generated=${Date.now()}`
+  )) as { generatedTools: GeneratedToolRuntime[] };
+  const runtimeTools = new Map(generatedModule.generatedTools.map((tool) => [tool.name, tool]));
+
+  const nativeTools = nativeToolSources.map((source) => {
+    const runtime = runtimeTools.get(source.name);
+    if (!runtime) {
+      throw new Error(`Generated runtime tool ${source.name} is missing`);
+    }
+    const inputSchema = zodToJsonSchema(runtime.schema, {
+      target: "jsonSchema2019-09",
+      strictUnions: true,
+    }) as Record<string, unknown>;
+    stripNestedSchemaKeys(inputSchema);
+    inputSchema.$schema = JSON_SCHEMA_2020_12;
+    const listEntry = {
+      name: runtime.name,
+      description: runtime.description,
+      inputSchema,
+      annotations: runtime.annotations,
+    };
+
+    return `    ToolDefinition {
+        name: ${rustRawString(source.name)},
+        tag: ${rustRawString(source.tag)},
+        method: HttpMethod::${source.method === "get" ? "Get" : "Post"},
+        path: ${rustRawString(source.path)},
+        input_schema_json: ${rustRawString(JSON.stringify(source.inputSchema))},
+        list_json: ${rustRawString(JSON.stringify(listEntry))},
+    }`;
+  });
+
+  const nativeOutput = `// AUTO-GENERATED FILE — DO NOT EDIT MANUALLY
+// Generated from openapi.json on ${new Date().toISOString().split("T")[0]}
+// Run \`pnpm generate\` to regenerate
+
+pub static GENERATED_TOOLS: &[ToolDefinition] = &[
+${nativeTools.join(",\n")}
+];
+`;
+
+  writeFileSync(NATIVE_OUTPUT_PATH, nativeOutput);
+  console.log(`Generated ${nativeTools.length} native tool definitions -> ${NATIVE_OUTPUT_PATH}`);
+
   // Write TOOLS.md
   const md = generateToolsMd(mdEntries);
   writeFileSync(TOOLS_MD_PATH, md);
   console.log(`Generated TOOLS.md with ${mdEntries.length} tools -> ${TOOLS_MD_PATH}`);
 }
 
-main();
+main().catch((error: unknown) => {
+  console.error(error);
+  process.exitCode = 1;
+});
